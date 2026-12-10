@@ -1,0 +1,626 @@
+---
+title: "Analysis-Report-2: Are Taller Pokémon Stronger Special Attackers?"
+author: "Christopher Fonseca"
+date: "2026-11-18"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE)
+library(tidyverse)
+library(plotly)
+library(DT)
+```
+
+```{r install-packages, include = FALSE}
+#install.packages("lmtest")
+#install.packages("sandwich")
+#install.packages("car")
+```
+
+```{r load-packages, message = FALSE}
+library(lmtest)
+library(sandwich)
+library(car)
+```
+
+```{r read-data, include = FALSE}
+d_file <- read_csv("data/pokemon_df.csv")
+```
+
+*This is the web version of my Analysis Report 2 for DS 3100, with the same data, model and numbers as the report I handed in. Three parts are interactive. In the residual plot, hover over a point to see which Pokémon it is. In the influence section, search the table of influential species, and use the figure to switch the final model's line with and without them. In the final model's figure, hover over a line to read the predicted Special Attack at any height, and double-click a type in the legend to show only that type (double-click again to show all).*
+
+# Data
+
+**1. Name and source.** The dataset is the *Pokémon* data from the
+TidyTuesday project's 1 April 2025 week
+([TidyTuesday on GitHub](https://github.com/rfordatascience/tidytuesday)),
+where Frank Hull posted it. I downloaded `pokemon_df.csv` on 12 October 2026.
+
+**2. Collector and purpose.** William Amorim compiled the data for his
+{pokemon} R package, which gives Pokémon information in English so people can
+practice data analysis in R.
+
+**3. Collection.** The values are not measured from real animals. Each one is a
+number the game designers gave a fictional creature, copied from the Pokémon
+games into the package. One row is one Pokémon form: every species has a
+default form, and some also have alternate forms such as Mega evolutions.
+
+**4. Licence and permissions.** The {pokemon} package is released under the MIT
+license, which allows the data to be copied, reused and changed as long as the
+source is credited.
+
+**5. Structure.** The file has `r format(nrow(d_file), big.mark = ",")` rows
+and `r ncol(d_file)` columns. After keeping only default forms, the model uses
+`r sum(d_file$id == d_file$species_id)` rows, one per species, and the columns
+`special_attack`, `height`, `weight` and `type_1`.
+
+**6. Missing values.** The file contains `r sum(is.na(d_file))` missing values,
+all in columns the model does not use, such as `type_2` for Pokémon with only
+one type and `generation_id` for the alternate forms. None of the model's
+variables are missing for the default forms.
+
+**7. Known issues.** Heights are rounded to 0.1 m and weights to 0.1 kg, and
+weight stops at 999.9 kg. Pokémon also come in evolution families (Charmander,
+Charmeleon, Charizard) that share a type and a design, and the file has no
+column for the family or the evolution stage.
+
+**8. Changes I made.** I kept only the default form of each species, took the
+log of weight, and stored `type_1` as a factor, which is described in the
+*Data wrangling* section. In *Remediation* I also took the log of height.
+
+**9. Citation.** Amorim, W. (2025). *pokemon: Pokemon data in English*. R
+package, <https://github.com/williamorim/pokemon>. Posted to TidyTuesday by
+Frank Hull, 1 April 2025. Accessed 12 October 2026.
+
+# Research question and hypotheses
+
+Pokémon get bigger and stronger when they evolve, so it would make sense that
+a bigger Pokémon has stronger special attacks. But size can mean tall or
+heavy, and each type has its own strengths, with psychic types built for
+special attacks and fighting types for physical ones. If height still matters
+when weight and type are the same, then the designers gave taller Pokémon more
+special power.
+
+**Among the 802 Pokémon species in their default form, is height (in meters)
+related to base Special Attack (in stat points) when weight (in kilograms) and
+primary type are held fixed?**
+
+$H_0$: the true slope of height is 0, in a model with log weight and type.
+
+$H_A$: the true slope of height is not 0. I expect it to be positive, because
+evolved Pokémon are usually both taller and stronger.
+
+# Variables of interest
+
+```{r variable-numbers, include = FALSE}
+d <- filter(d_file, id == species_id)
+type_counts <- count(d, type_1)
+```
+
+- `special_attack` (outcome, count-like score, stored dbl): the base Special
+  Attack stat, in stat points; range `r min(d$special_attack)`-`r max(d$special_attack)`,
+  mean `r round(mean(d$special_attack), 1)`, standard deviation
+  `r round(sd(d$special_attack), 1)`.
+- `height` (predictor of interest, continuous, stored dbl): the Pokémon's
+  height in meters; range `r min(d$height)`-`r max(d$height)`, mean
+  `r round(mean(d$height), 2)`, standard deviation `r round(sd(d$height), 2)`.
+- `weight` (other predictor, continuous, stored dbl): weight in kilograms,
+  used as `log_weight`; range `r min(d$weight)`-`r max(d$weight)`, mean
+  `r round(mean(d$weight), 1)`, standard deviation `r round(sd(d$weight), 1)`.
+- `type_1` (other predictor, nominal, stored chr): the primary type, with
+  `r n_distinct(d$type_1)` levels. The biggest groups are water
+  (`r type_counts$n[type_counts$type_1 == "water"]`), normal
+  (`r type_counts$n[type_counts$type_1 == "normal"]`) and grass
+  (`r type_counts$n[type_counts$type_1 == "grass"]`), and the smallest is
+  flying (`r type_counts$n[type_counts$type_1 == "flying"]`).
+
+# Data wrangling
+
+```{r prepare-data}
+d <- d_file |>
+  filter(id == species_id) |>
+  mutate(log_weight = log10(weight),
+         type_1 = factor(type_1))
+
+model_data <- d |>
+  select(pokemon, generation_id, special_attack, height, weight,
+         log_weight, type_1) |>
+  drop_na(special_attack, height, log_weight, type_1)
+```
+
+I kept only the rows where `id` equals `species_id`, which removes the
+`r nrow(d_file) - nrow(d)` alternate forms, because they repeat species that
+already have a row. I took the base-10 log of weight because it runs from 0.1
+to 999.9 kg and a few very heavy Pokémon would control a straight line. On the
+log scale, one unit is a tenfold difference in weight. `type_1` is stored as a
+factor, so its reference group is **bug**, and every type is compared with bug.
+`model_data` has all `r nrow(model_data)` species with no rows dropped, and
+every model below uses it.
+
+# Exploratory analysis
+
+```{r fig-outcome, fig.height = 3}
+ggplot(model_data, aes(x = special_attack)) +
+  geom_histogram(binwidth = 10) +
+  labs(x = "Special Attack (stat points)", y = "Species (count)")
+```
+
+```{r fig-predictors, fig.height = 3}
+ggplot(model_data, aes(x = height, y = special_attack)) +
+  geom_point(alpha = 0.3) +
+  labs(x = "Height (m)", y = "Special Attack (stat points)")
+
+ggplot(model_data, aes(x = weight, y = special_attack)) +
+  geom_point(alpha = 0.3) +
+  scale_x_log10() +
+  labs(x = "Weight (kg, log scale)", y = "Special Attack (stat points)")
+```
+
+```{r fig-type, fig.height = 4.5}
+type_sizes <- model_data |>
+  count(type_1) |>
+  mutate(label = paste0(type_1, " (", n, ")"))
+
+model_data |>
+  left_join(type_sizes, by = "type_1") |>
+  ggplot(aes(x = special_attack, y = reorder(label, special_attack, median))) +
+  geom_boxplot() +
+  labs(x = "Special Attack (stat points)", y = "Primary type (species)")
+```
+
+```{r correlations}
+correlations <- tibble(
+  Pair = c("Special Attack and height", "Special Attack and log weight",
+           "Height and log weight"),
+  Pearson = c(cor(model_data$special_attack, model_data$height),
+              cor(model_data$special_attack, model_data$log_weight),
+              cor(model_data$height, model_data$log_weight)),
+  Spearman = c(cor(model_data$special_attack, model_data$height,
+                   method = "spearman"),
+               cor(model_data$special_attack, model_data$log_weight,
+                   method = "spearman"),
+               cor(model_data$height, model_data$log_weight,
+                   method = "spearman")))
+knitr::kable(correlations, digits = 2)
+```
+
+Special Attack has one peak around 40 to 60 points and a small right skew, so
+I left it on its own scale. Taller Pokémon tend to have higher Special Attack,
+but a few giants from 5 to 14.5 m (Wailord, Steelix, Onix) are ordinary, so
+the trend flattens at the top, which is a curve to watch for. This is also why
+Spearman's $\rho$ (`r round(correlations$Spearman[1], 2)`) is higher than
+Pearson's $r$ (`r round(correlations$Pearson[1], 2)`). Height and log weight
+are closely related ($r$ = `r round(correlations$Pearson[3], 2)`), so their
+overlap needs checking. The types differ a lot, with psychic and ghost among the
+highest and fighting and normal among the lowest. Flying has only 3 species, so
+its box is based on very few Pokémon.
+
+# The first model
+
+```{r first-model}
+first_model <- lm(special_attack ~ height + log_weight + type_1,
+                  data = model_data)
+fm <- summary(first_model)
+coef(fm)[1:3, ] |>
+  knitr::kable(digits = 3, col.names = c("Estimate", "Std. error", "t", "p"))
+```
+
+Height is the predictor of interest. Log weight is in the model because it is
+another measure of size, and without it height would also carry how bulky a
+Pokémon is. Type is in the model because each type has its own stats and some
+types run taller than others. $R^2$ = `r round(fm$r.squared, 3)`, adjusted
+$R^2$ = `r round(fm$adj.r.squared, 3)`, and the *F* test gives
+$F$(`r fm$fstatistic[2]`, `r fm$fstatistic[3]`) = `r round(fm$fstatistic[1], 2)`,
+*p* < 0.0001. Height, log weight and
+`r sum(coef(fm)[grep("type_1", rownames(coef(fm))), 4] < 0.05)` of the 17 types
+have *p* values below 0.05. I interpret the coefficients only for the final
+model, because the checks below change it.
+
+# Checking the model
+
+```{r residuals}
+model_data <- model_data |>
+  mutate(predicted = predict(first_model),
+         residual = residuals(first_model))
+```
+
+```{r residual-plot, fig.height = 3}
+plot(first_model, which = 1)
+p_resid <- ggplot(model_data, aes(x = predicted, y = residual,
+                       text = paste0(str_to_title(pokemon), "<br>Height: ", height, " m",
+                                     "<br>Special Attack: ", special_attack,
+                                     "<br>Predicted: ", round(predicted, 1),
+                                     "<br>Residual: ", round(residual, 1)))) +
+  geom_point(alpha = 0.5) +
+  geom_hline(yintercept = 0) +
+  labs(x = "Predicted special attack (stat points)", y = "Residual (stat points)")
+ggplotly(p_resid, tooltip = "text")
+```
+
+*Residuals of the first model against its predictions. One point is one species. Hover over a point to see which Pokémon it is: the points at the far right with large negative residuals are giants such as Wailord, Onix and Steelix.*
+
+**Linearity.** Most residuals sit in a band around 0, but the red line in the
+base R plot bends down on the right. The biggest predictions belong to the
+giant Pokémon, whose actual Special Attack is ordinary. **Not met**: a straight
+line in meters is the wrong shape for the tallest species.
+
+```{r by-group, fig.height = 3}
+ggplot(model_data, aes(x = residual, y = factor(generation_id))) +
+  geom_boxplot() +
+  geom_vline(xintercept = 0)
+```
+
+```{r dw-test}
+dw <- dwtest(first_model)
+dw
+```
+
+**Independence.** Each row is a different species, but species are numbered in
+evolution families, so family members sit next to each other in the file. The
+Durbin-Watson test gives *DW* = `r round(dw$statistic, 2)`,
+*p* = `r format(signif(dw$p.value, 2))`. Its null hypothesis is that
+neighbouring residuals are not correlated, and it is rejected. **Not met**, so
+the standard errors are too small.
+
+```{r bp-test}
+bp <- bptest(first_model)
+bp
+```
+
+**Equal variance.** In the residual plot the spread widens as the prediction
+gets bigger. The Breusch-Pagan test gives *BP* = `r round(bp$statistic, 2)`
+on `r bp$parameter` degrees of freedom, *p* = `r format(signif(bp$p.value, 2))`.
+Its null hypothesis is that the spread is the same everywhere, and it is
+rejected. **Not met**, so the standard errors can be wrong.
+
+```{r qq-plot, fig.height = 3}
+ggplot(model_data, aes(sample = residual)) +
+  stat_qq() +
+  stat_qq_line()
+```
+
+```{r shapiro}
+sw <- shapiro.test(model_data$residual)
+sw
+```
+
+**Normality.** The points follow the line except in the upper tail. The
+Shapiro-Wilk test gives *W* = `r round(sw$statistic, 3)`,
+*p* = `r format(signif(sw$p.value, 2))`. Its null hypothesis is that the
+residuals are normal, and it is rejected, but *W* is close to 1 and with
+`r nrow(model_data)` rows the *p* values are still close to right. **Not met.**
+
+```{r vif}
+predictor_on_others <- lm(height ~ log_weight + type_1, data = model_data)
+vif_hand <- 1 / (1 - summary(predictor_on_others)$r.squared)
+vif_hand
+v <- vif(first_model)
+v
+```
+
+**Overlap between predictors.** The VIF of height by hand is
+`r round(vif_hand, 2)`, the same as the `GVIF` from `vif()`. Log weight's is
+`r round(v["log_weight", "GVIF"], 2)` and type's squared last column is
+`r round(v["type_1", "GVIF^(1/(2*Df))"]^2, 2)`. All are well below 5.
+**Met.**
+
+```{r influence}
+model_data <- model_data |>
+  mutate(cook = cooks.distance(first_model),
+         dffits = dffits(first_model),
+         dfbetas_interest = dfbetas(first_model)[, "height"])
+n <- nrow(model_data)
+p <- length(coef(first_model))
+counts <- model_data |>
+  summarize(past_cook = sum(cook > 4 / n),
+            past_dffits = sum(abs(dffits) > 2 * sqrt(p / n)),
+            past_dfbetas = sum(abs(dfbetas_interest) > 2 / sqrt(n)))
+counts
+```
+
+```{r past-all}
+model_data <- model_data |>
+  mutate(past_all = cook > 4 / n &
+           abs(dffits) > 2 * sqrt(p / n) &
+           abs(dfbetas_interest) > 2 / sqrt(n))
+n_all <- sum(model_data$past_all)
+```
+
+**Influence.** `r counts$past_cook` species are past the Cook's distance rule,
+`r counts$past_dffits` past DFFITS and `r counts$past_dfbetas` past DFBETAS for
+height, and `r n_all` are past all three. They are real Pokémon, mostly giants
+with ordinary Special Attack such as
+`r paste(str_to_title(head(arrange(filter(model_data, past_all), dfbetas_interest)$pokemon, 3)), collapse = ", ")`,
+which is the same bend the linearity plot showed.
+
+# Remediation
+
+**Linearity.** Height is right-skewed like weight and the trend flattens at
+the top, so I replaced height with its base-10 log. On that scale going from 1
+m to 2 m counts the same as going from 5 m to 10 m.
+
+```{r log-height-residual-plot, fig.height = 3}
+log_height_model <- lm(special_attack ~ log10(height) + log_weight + type_1,
+                       data = model_data)
+lm_s <- summary(log_height_model)
+plot(log_height_model, which = 1)
+```
+
+```{r log-checks, include = FALSE}
+dw2 <- dwtest(log_height_model)
+bp2 <- bptest(log_height_model)
+sw2 <- shapiro.test(residuals(log_height_model))
+v2 <- vif(log_height_model)
+```
+
+The red line is much straighter, with only a small dip at the far right, so
+linearity is met. $R^2$ went up from `r round(fm$r.squared, 3)` to
+`r round(lm_s$r.squared, 3)`. The other checks barely changed:
+*DW* = `r round(dw2$statistic, 2)`, *BP* = `r round(bp2$statistic, 2)`
+(*p* = `r format(signif(bp2$p.value, 2))`), *W* = `r round(sw2$statistic, 3)`,
+and the biggest VIF is `r round(max(v2[1:2, "GVIF"]), 2)`.
+
+**Equal variance.** The spread still widens, so I used robust (HC3) standard
+errors, which do not assume an equal spread.
+
+```{r robust}
+robust <- coeftest(log_height_model, vcov = vcovHC(log_height_model, type = "HC3"))
+robust[2:3, ] |>
+  knitr::kable(digits = 4, col.names = c("Estimate", "Robust SE", "t", "p"))
+```
+
+Height's standard error went from `r round(coef(lm_s)[2, 2], 2)` to
+`r round(robust[2, 2], 2)`, but *p* is still below 0.0001. The best fix for
+independence would be standard errors clustered by evolution family, but the
+file has no family column, and clustering by generation would only give 7
+groups, so independence stays a limitation.
+
+**Influence.** I repeated the three rules on the log model and fitted it again
+without the species past all three.
+
+```{r influence-refit}
+p2 <- length(coef(log_height_model))
+model_data <- model_data |>
+  mutate(cook2 = cooks.distance(log_height_model),
+         dffits2 = dffits(log_height_model),
+         dfbetas_interest2 = dfbetas(log_height_model)[, "log10(height)"],
+         past_all2 = cook2 > 4 / n &
+           abs(dffits2) > 2 * sqrt(p2 / n) &
+           abs(dfbetas_interest2) > 2 / sqrt(n))
+flagged <- model_data |>
+  filter(past_all2) |>
+  arrange(dfbetas_interest2) |>
+  select(pokemon, special_attack, height, weight, type_1, dfbetas_interest2)
+refit <- lm(special_attack ~ log10(height) + log_weight + type_1,
+            data = filter(model_data, !past_all2))
+c_all <- coef(lm_s)[2, ]
+c_without <- coef(summary(refit))[2, ]
+```
+
+```{r flagged-table, echo = FALSE}
+bind_rows(head(flagged, 4), tail(flagged, 3)) |>
+  mutate(pokemon = str_to_title(pokemon)) |>
+  knitr::kable(digits = 2, col.names = c("Species", "Special Attack",
+               "Height (m)", "Weight (kg)", "Type", "DFBETAS (height)"))
+```
+
+All `r nrow(flagged)` species past the three rules are in the table below. Type a name or a type in the search box, or click a column's heading to sort by it.
+
+```{r flagged-search}
+flagged |>
+  mutate(pokemon = str_to_title(pokemon),
+         dfbetas_interest2 = round(dfbetas_interest2, 2)) |>
+  datatable(rownames = FALSE,
+            colnames = c("Species", "Special Attack", "Height (m)", "Weight (kg)",
+                         "Type", "DFBETAS (height)"),
+            options = list(pageLength = 10))
+```
+
+```{r fig-with-without}
+ww_grid <- tibble(
+  height = 10^seq(log10(0.1), log10(14.5), length.out = 100),
+  log_weight = median(model_data$log_weight),
+  type_1 = "water")
+ww_lines <- bind_rows(
+  mutate(ww_grid, fit = predict(log_height_model, newdata = ww_grid),
+         model = paste0("All ", nrow(model_data), " species")),
+  mutate(ww_grid, fit = predict(refit, newdata = ww_grid),
+         model = paste0("Without the ", nrow(flagged), " influential species")))
+p_ww <- ggplot(ww_lines, aes(x = height, y = fit, color = model, group = model,
+                             text = paste0(model, "<br>Height: ", round(height, 2), " m",
+                                           "<br>Predicted Special Attack: ", round(fit, 1)))) +
+  geom_line() +
+  scale_x_log10() +
+  labs(x = "Height (m, log scale)", y = "Predicted Special Attack (stat points)",
+       color = "Model")
+ggplotly(p_ww, tooltip = "text")
+```
+
+*Predicted Special Attack by height for a water type at the median weight, from the log-height model fitted to all species and fitted without the influential ones. Click a model in the legend to hide or show its line. Both lines rise, and the line without the influential species is steeper.*
+
+`r nrow(flagged)` species are past all three rules. The first table above shows the four
+that pull the height slope down most, tall Pokémon with low Special Attack like
+Onix (8.8 m, 30 points), and the three that push it up most, like Rayquaza.
+Without all `r nrow(flagged)`, the slope for log height goes from
+`r round(c_all[1], 1)` to `r round(c_without[1], 1)` and *p* stays below
+0.0001. The direction and the conclusion stay the same, but the giants make
+the slope about `r round(100 * (1 - c_all[1] / c_without[1]))`% smaller. I
+kept all 802 species, because they are real game values and the full data
+gives the more careful estimate.
+
+# The final model and its interpretation
+
+```{r final-model}
+final_model <- lm(special_attack ~ log10(height) + log_weight + type_1,
+                  data = model_data)
+s_final <- summary(final_model)
+final_robust <- coeftest(final_model, vcov = vcovHC(final_model, type = "HC3"))
+final_table <- cbind(coef(s_final)[, 1:2], final_robust[, 2:4])
+rownames(final_table) <- c("Intercept", "Height (log10 m)", "Weight (log10 kg)",
+                           paste(levels(model_data$type_1)[-1], "(vs bug)"))
+knitr::kable(final_table, digits = 3, col.names = c("Estimate", "Std. error",
+             "Robust SE", "Robust t", "Robust p"))
+```
+
+```{r final-numbers, include = FALSE}
+b <- coef(final_model)
+b_height <- b[["log10(height)"]]
+type_b <- b[grep("type_1", names(b))]
+type_p <- final_robust[grep("type_1", rownames(final_robust)), 4]
+smaller <- lm(special_attack ~ log_weight + type_1, data = model_data)
+delta_r2 <- s_final$r.squared - summary(smaller)$r.squared
+adds <- anova(smaller, final_model)
+```
+
+**How to read height.** Height is on a log scale, so `r round(b_height, 1)` is
+the difference in Special Attack for a tenfold difference in height. A doubling
+is easier to picture: `r round(b_height, 1)` × log10(2) =
+`r round(b_height * log10(2), 1)` points.
+
+**The fit.** $R^2$ = `r round(s_final$r.squared, 3)` and adjusted $R^2$ =
+`r round(s_final$adj.r.squared, 3)`, the residual standard error is
+`r round(s_final$sigma, 1)` stat points, and the *F* test gives
+$F$(`r s_final$fstatistic[2]`, `r s_final$fstatistic[3]`) =
+`r round(s_final$fstatistic[1], 2)`, *p* < 0.0001.
+
+**The coefficients, with the others held fixed.** For two Pokémon of the same
+weight and type, one twice as tall, the taller one is predicted to have about
+`r round(b_height * log10(2), 1)` more Special Attack points. A tenfold
+difference in weight goes with `r round(abs(b[["log_weight"]]), 1)` fewer
+points, which is not different from 0 (robust
+*p* = `r round(final_robust["log_weight", 4], 2)`), so once height is known,
+weight adds almost nothing. Each type is compared with bug: psychic is highest
+(`r round(type_b[["type_1psychic"]], 1)` points more) and fighting is lowest
+(`r round(abs(type_b[["type_1fighting"]]), 1)` fewer), and
+`r sum(type_p < 0.05)` of the 17 types differ from bug with *p* below 0.05. The
+intercept, `r round(b[["(Intercept)"]], 1)` points, is the prediction for a 1
+m, 1 kg bug type, which is an unusual Pokémon, so it is mostly a starting
+point.
+
+```{r predictions}
+named_values <- tibble(height = c(0.6, 1.5),
+                       log_weight = median(model_data$log_weight),
+                       type_1 = "water")
+named_pred <- predict(final_model, newdata = named_values, interval = "confidence")
+```
+
+For a water type at the median weight of
+`r round(10^median(model_data$log_weight))` kg, the model predicts
+`r round(named_pred[1, "fit"], 1)` points at 0.6 m and
+`r round(named_pred[2, "fit"], 1)` at 1.5 m (the 25th and 75th percentiles of
+height), a difference of `r round(diff(named_pred[, "fit"]), 1)` points.
+
+```{r fig-prediction}
+prediction_grid <- tibble(
+  height = 10^seq(log10(0.1), log10(14.5), length.out = 100),
+  log_weight = median(model_data$log_weight),
+  type_1 = "water")
+predicted_line <- cbind(prediction_grid,
+                        predict(final_model, newdata = prediction_grid,
+                                interval = "confidence"))
+p_pred <- ggplot(predicted_line, aes(x = height)) +
+  geom_point(data = model_data,
+             aes(y = special_attack,
+                 text = paste0(str_to_title(pokemon), "<br>Height: ", height, " m",
+                               "<br>Special Attack: ", special_attack)),
+             alpha = 0.2) +
+  geom_ribbon(aes(ymin = lwr, ymax = upr), alpha = 0.3) +
+  geom_line(aes(y = fit, group = 1,
+                text = paste0("Water, ", round(10^median(model_data$log_weight)), " kg",
+                              "<br>Height: ", round(height, 2), " m",
+                              "<br>Predicted Special Attack: ", round(fit, 1)))) +
+  scale_x_log10() +
+  labs(x = "Height (m, log scale)", y = "Special Attack (stat points)")
+ggplotly(p_pred, tooltip = "text")
+```
+
+*Predicted Special Attack by height for a water type at the median weight (27 kg), with a 95 percent confidence band. One point is one species. The line climbs about 15 points every time height doubles, and above about 5 m it runs above most of the giants. Hover over a point to see which species it is, or over the line to read the prediction at that height.*
+
+The next figure lets you choose the type. Each line is the final model's predicted Special Attack by height for one primary type, with weight held at the median (`r round(10^median(model_data$log_weight))` kg). Hover over a line to read its prediction, and double-click a type in the legend to show only that type. Every line has the same slope, because the model gives height one slope for all types; the types differ only in how high their line sits.
+
+```{r fig-by-type}
+type_grid <- expand_grid(
+  height = 10^seq(log10(0.1), log10(14.5), length.out = 60),
+  log_weight = median(model_data$log_weight),
+  type_1 = levels(model_data$type_1))
+type_grid$fit <- predict(final_model, newdata = type_grid)
+p_type <- ggplot(type_grid, aes(x = height, y = fit, color = type_1, group = type_1,
+                                text = paste0(str_to_title(type_1),
+                                              "<br>Height: ", round(height, 2), " m",
+                                              "<br>Predicted Special Attack: ", round(fit, 1)))) +
+  geom_line() +
+  scale_x_log10() +
+  labs(x = "Height (m, log scale)", y = "Predicted Special Attack (stat points)",
+       color = "Primary type")
+ggplotly(p_type, tooltip = "text")
+```
+
+*Predicted Special Attack by height for each primary type at the median weight, from the final model. Psychic sits highest and fighting lowest, as in the coefficients above.*
+
+**The hypothesis test.** Height's robust *t* is
+`r round(final_robust[2, 3], 2)`, *p* < 0.0001. The *p* value is the chance of
+a *t* this far from 0 if the true slope of height were 0, so we reject $H_0$.
+It does not say how big the difference is, which is the
+`r round(b_height * log10(2), 1)` points per doubling.
+
+**What height adds.** Without height, $R^2$ is
+`r round(summary(smaller)$r.squared, 3)`. Adding height raises it by
+$\Delta R^2$ = `r round(delta_r2, 3)`, and `anova()` gives
+$F$(`r adds$Df[2]`, `r adds$Res.Df[2]`) = `r round(adds$F[2], 2)`,
+*p* < 0.0001.
+
+**The assumptions.** For the final model, linearity is met and overlap is met.
+Equal variance is not met but is handled with robust standard errors.
+Normality is not met but matters little with 802 rows. Independence is not
+met because of evolution families, which is a limitation.
+
+# Discussion
+
+**Summary.** Yes. Among the `r nrow(model_data)` Pokémon species, taller
+Pokémon have higher Special Attack than others with the same weight and type.
+A Pokémon twice as tall is predicted to have about
+`r round(b_height * log10(2), 1)` more points (*p* < 0.0001), so we reject
+$H_0$ in the direction I expected. Height accounts for about
+`r round(100 * delta_r2)`% of the variance beyond weight and type, and once
+height is in the model, weight adds almost nothing.
+
+**Implications.** This is observed data, so it describes how the designers set
+the stats, not a rule that being taller makes a Pokémon stronger. A player
+comparing two Pokémon of the same type and weight could use height as a rough
+sign of which is the better special attacker, but with a residual standard
+error of `r round(s_final$sigma)` points, single Pokémon vary a lot.
+
+**Limitations.** First, evolution stage is not in the data. Evolving makes a
+Pokémon both taller and stronger, so part of the
+`r round(b_height * log10(2), 1)` points may come from evolution itself, and
+within one stage the slope would probably be smaller. Second, the same
+families break independence, so even the robust standard errors are probably
+too small, although with *t* = `r round(final_robust[2, 3], 1)` the conclusion
+is unlikely to change. Last, the size of the slope depends on a few giants:
+without the `r nrow(flagged)` influential species it is about
+`r round(100 * (c_without[1] / c_all[1] - 1))`% bigger.
+
+**Future direction.** PokéAPI lists every evolution family and stage. Joining
+it to this file by species number would let me add stage as a predictor and
+cluster the standard errors by family. If the slope stays positive within each
+stage, height really goes with stronger special attacks; if it drops to near 0,
+the result here is mostly about evolution.
+
+# Generative AI disclosure
+
+**For this web version:** 
+I used Claude to turn the report into a web page by helping me make the plots interactive with ggploty, it also assisted me in learning how to make a serachable table. The data and mdoel however are exactly the same as the report.
+
+
+**For the report:** I used Claude throughout this analysis report. It was used to put together the
+report from my work in Labs 6 to 9 and to include Brennan and Eron's feedback
+from Lab 9, such as naming the influential Pokémon, explaining the 50.2 versus
+15.1 reading, and evolution stage as a limitation. Claude also helped me write the code
+for the robust standard errors, the influence table and the inline r code. It also helped 
+me cross reference my other labs to see similarities of when my tests failed and how we
+fixed them so I can log them in this report. I also had Claude help me clean up bulky code to further understand why certain
+points were chosen such as bug, and eliminating columns that were not necessary in the data.

@@ -1,0 +1,164 @@
+---
+title: "Analysis-Report-1: How Varied Are Scotland's Baby Names?"
+author: "Christopher Fonseca"
+date: "2026-10-12"
+output:
+  pdf_document: default
+  html_document: default
+---
+
+```{r setup, include = FALSE}
+library(tidyverse)
+```
+
+```{r read-data, include = FALSE}
+d <- read_csv("data/scotland_names.csv")
+```
+
+# Data
+
+**1. Name and source.** The dataset is *Babies' First Names*, taken from the
+TidyTuesday project's "UK Baby Names" week
+([TidyTuesday on GitHub](https://github.com/rfordatascience/tidytuesday)),
+where Nicola Rennie posted it on 16 June 2026. I downloaded
+`scotland_names.csv` on 20 September 2026.
+
+**2. Collector and purpose.** National Records of Scotland (NRS) collected the
+data from birth registrations and publishes it every year for official
+statistics and public reporting.
+
+**3. Collection.** Every birth in Scotland is registered with a civil
+registrar, and NRS counts the first names on those registrations by year and
+sex. The file covers `r min(d$Year)` to `r max(d$Year)`. One
+row is one first name, for one sex, in one year, with the number of babies
+given it and its rank.
+
+**4. Licence and permissions.** NRS publishes its statistics under the Open
+Government Licence v3.0, which allows the data to be copied, published,
+distributed and adapted, as long as the source is credited.
+
+**5. Structure.** The file has `r format(nrow(d), big.mark = ",")` rows and
+`r ncol(d)` columns: `Year`, `Sex`, `Name`, `Number` and `Rank`. All five are
+used in this report.
+
+**6. Missing values.** The file contains `r sum(is.na(d))` missing values, and
+every numeric column is within a possible range. The
+smallest `Number` in every year is `r min(d$Number)`: names given to
+fewer than three babies are not in the file at all, which matters for the
+limitations below.
+
+**7. Known issues.** NRS notes that names are identified by a computer program
+rather than reviewed by hand, so spelling variants are counted as separate names. The file has `r sum(duplicated(d))`
+duplicated rows.
+
+**8. Changes I made.** No changes were made to the data file other than two summary tables that were built for figures 2 and three which is described in the *Data wrangling* section.
+
+**9. Citation.** National Records of Scotland (2026). *Babies' First Names
+2025*. <https://www.nrscotland.gov.uk/publications/babies-first-names-2025/>.
+Accessed 20 September 2026. Posted to TidyTuesday by Nicola Rennie, 16 June
+2026.
+
+# Research question
+
+Parents in Scotland are said to be choosing more unusual names then they used to in previous years, with fewer common names such as David and Nicholes and more niche choices. If this is true, the change would be visible in two names: more distinct names each year, and a smaller share of babies given popular names from previous years. Boys and girls will also be compared to see if they have changed at the same pace, or whether one has started or become more traditional.
+
+**Have the baby names in Scotland become more varied since 1974, measured by the number of distinct names given each year and how many babies share the most popular names, and has the change been the same for both boys and girls?**
+
+# Variables of interest
+
+- `Year` (continuous, stored dbl): The Year births were registered
+  observed 1974-2025.
+- `Sex` (binary, stored chr):The gender of the Name;
+  levels: "Boy" (31,056), "Girl" (43,275).
+- `Name` (nominal, stored chr): The first name given to the baby; 5954 rows.
+- `Number` (count, stored dbl): The number of babies of that sex given
+  that name that year, in babies; range `r min(d$Number)`-`r 
+  format(max(d$Number), big.mark = ",")`,
+  median `r median(d$Number)`.
+- `Rank` (ordinal, stored dbl): The name's popularity rank within its
+  year and sex, where 1 is the most common; range `r min(d$Rank)`-`r max(d$Rank)`.
+  
+# Data wrangling
+There was no data that needed to be cleaned. The checks in the Data section found no missing values, no duplicated rows, and no impossible values, so no rows were removed and no values were changed. Two tables were created for the figures: `top_names`, which keeps the most popular name for each year and sex and is used in Figure 2, and `shares`, which computes the share of babies with a name outside of the top 100 most popular names for each year and sex and is used in Figure 3. Their code appears with those figures.
+
+# Figures and their interpretations
+
+```{r fig-distinct, fig.cap = "Number of distinct first names registered in Scotland each year, 1974 to 2025, for boys and girls. One point is one year for one sex. Both lines rise, and the boys' line rises faster, closing most of its gap with the girls'."}
+ggplot(d, aes(x = Year, color = Sex)) +
+  geom_line(stat = "count") +
+  geom_point(stat = "count") +
+  labs(x = "Year of registration",
+       y = "Distinct first names (count)",
+       color = "Sex of baby")
+```
+
+```{r numbers-fig1}
+first_year  <- min(d$Year)
+last_year   <- max(d$Year)
+boys_first  <- sum(d$Sex == "Boy"  & d$Year == first_year)
+boys_last   <- sum(d$Sex == "Boy"  & d$Year == last_year)
+girls_first <- sum(d$Sex == "Girl" & d$Year == first_year)
+girls_last  <- sum(d$Sex == "Girl" & d$Year == last_year)
+```
+Figure 1 shows how many different first names were registered each year for both boys and girls. This answered whether there are more names to choose from, in the research question. What to look at in this graph is how far each line climbs. Boys were given `r boys_first` distinct names in `r first_year` and `r boys_last` in `r last_year`, while girls went from `r girls_first` to `r girls_last`. This shows that boys had a greater change in distinct names over that period. What this figure does not tell us is how the names of babies are spread across those years.
+
+```{r fig-top-name, fig.cap = "Number of babies given the most popular first name each year, 1974 to 2025. One point is the top name of one year for one sex. The most popular name reached far fewer babies in 2025 than in 1974, especially for boys."}
+top_names <- filter(d, Rank == 1)
+
+ggplot(top_names, aes(x = Year, y = Number, color = Sex)) +
+  geom_line() +
+  geom_point() +
+  facet_wrap(~ Sex) +
+  labs(x = "Year of registration",
+       y = "Babies given the top name (count)",
+       color = "Sex of baby")
+```
+
+```{r numbers-fig2}
+top_boys_first  <- max(d$Number[d$Sex == "Boy"  & d$Year == first_year])
+top_boys_last   <- max(d$Number[d$Sex == "Boy"  & d$Year == last_year])
+top_girls_first <- max(d$Number[d$Sex == "Girl" & d$Year == first_year])
+top_girls_last  <- max(d$Number[d$Sex == "Girl" & d$Year == last_year])
+births_first    <- sum(d$Number[d$Year == first_year])
+births_last     <- sum(d$Number[d$Year == last_year])
+```
+
+Figure 2 turns from the number of total names, to how many babies the most popular name reaches. This is shown by using the Number column that Figure 1 leaves out. What to look at here is that the top boy's name went from `r format(top_boys_first, big.mark = ",")` babies in `r first_year` to `r top_boys_last` in `r last_year`, and the top girl's name from `r top_girls_first` to `r top_girls_last`. In `r first_year` the top boy's name reached `r round(top_boys_first / top_girls_first, 1)` times as many babies as the top girl's name; however, by `r last_year` the two are extremely close. This suggests that babies are no longer concentrated in a few names. What this figure is unable to address is whether this change is in choice or in the number of babies born. This can be seen in the babies listed in the file going from `r format(births_first, big.mark = ",")` in `r first_year` to `r format(births_last, big.mark = ",")` in `r last_year`.
+
+```{r fig-outside-100, fig.cap = "Share of babies in Scotland given a first name outside that year's 100 most popular, 1974 to 2025, for boys and girls. One point is one year for one sex. The share rose for both, and much faster for boys, so that by 2025 the two lines nearly meet."}
+shares <- d |>
+  group_by(Year, Sex) |>
+  summarise(share_outside_100 = sum(Number[Rank > 100]) / sum(Number), .groups = "drop")
+
+ggplot(shares, aes(x = Year, y = share_outside_100, color = Sex)) +
+  geom_line() +
+  geom_point() +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = "Year of registration",
+       y = "Babies with a name outside the top 100",
+       color = "Sex of baby")
+```
+
+```{r numbers-fig3}
+share_boys_first  <- shares$share_outside_100[shares$Sex == "Boy"  & shares$Year == first_year]
+share_boys_last   <- shares$share_outside_100[shares$Sex == "Boy"  & shares$Year == last_year]
+share_girls_first <- shares$share_outside_100[shares$Sex == "Girl" & shares$Year == first_year]
+share_girls_last  <- shares$share_outside_100[shares$Sex == "Girl" & shares$Year == last_year]
+```
+
+Figure 3 answers what Figure 2 leaves out by measuring each year's babies as a share of the total babies in that year, which cancels out the fall in births. What to look at in this graph is how far the boys' line climbs: in `r first_year` only `r round(share_boys_first * 100)`% of boys had a name outside of the 100 most popular names, against `r round(share_girls_first * 100)`% for girls. By `r last_year` the shares were `r round(share_boys_last * 100)`% and `r round(share_girls_last * 100)`%. This shows that babies really are spread across more names, not only that fewer babies are being born in Scotland, and that boys' names moved much further than girls'. Figure 3 cannot establish why parents chose differently, and limitations such as spelling variations could be one of the causes of these findings.
+
+# Discussion
+
+**Summary.** Yes. First names in Scotland became more varied between `r first_year` and `r last_year` for both sexes. Each year there were more distinct names, which comes from Figure 1; the most popular name reached far fewer babies, which comes from Figure 2; and even with the fall in births, the share of babies with a name outside the 100 most popular names rose from `r round(share_boys_first * 100)`% to `r round(share_boys_last * 100)`% for boys and from `r round(share_girls_first * 100)`% to `r round(share_girls_last * 100)`% for girls, which is shown in Figure 3. The change was not the same for both sexes, as boys' names started out much more concentrated and had a bigger change, causing both sexes to be close by `r last_year` in every measure.
+
+**Implications.**Someone who makes Christmas ornaments with names in Scotland and stocks the 100 most popular names would have covered `r round((1 - share_boys_first) * 100)`% of boys born in `r first_year`, but only `r round((1 - share_boys_last) * 100)`% in `r last_year`. This evidence; however, describes what happened to past births in Scotland; it does not predict whether or not the trend will continue for another 50 years.
+
+**Limitations.** First, each spelling counts as a separate name in this data, for example Christopher and Cristopher, or Chris and Cris. So the rises in Figures 1 and 3 can be a variety of spelling rather than a variety of different names. Second, names given to fewer than three babies were left out of this data, and the babies listed in the file fell from `r format(births_first, big.mark = ",")` in `r first_year` to `r format(births_last, big.mark = ",")` in `r last_year`. With fewer births, rare names are less likely to reach three babies, which can cause an undercount of distinct names in recent years. This means the true rise in Figure 1 could be bigger than shown. Last, the steep rise in boys' names around 2005 to 2008 in Figure 1 goes with a rise in births in the file; however, the data is unable to separate the two from one another.
+
+**Future direction.** To test the limitations in spelling, soundex() could be used. This grabs names that sound the same and puts them as one name in the code. Redrawing both figures 1 and 3 with this change will count the code instead of the spelling and compare its values. This would  show for a fact that if the rise disapears than the extra variety in baby names in Scotland is mainly in spelling.
+
+# Generative AI disclosure
+I used Claude throughout this analysis report. It was first used to help me find a way to incorporate Brennan and Brookes feedback into my data. Brainstorming with Claude allowed me to get my third figure by counting the most popular names and using that as a parameter, as it was a great way to analyze the data without haiving the fall in birth rates effect the total change for distinct names in Scotland.
+I also used Claude to help me with the inline r code to get the correct values when describing the figures and when doing the discussion part of my analysis report.
+Claude was also used to help me figure out the futre direction. I asked if there was a package that can be used to group similar sounding names together, and it told me to look into soundex() which is what was used above.
